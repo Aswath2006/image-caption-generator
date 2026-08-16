@@ -10,35 +10,29 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: { message: 'Invalid request: image object with base64 and type is required.' } });
   }
 
-  // Free Hugging Face token (highly recommended to increase rate limits)
-  const hfToken = process.env.HF_TOKEN;
-
-  if (!hfToken) {
-    return res.status(401).json({
-      error: { message: 'Hugging Face Access Token (HF_TOKEN) is not configured in Vercel settings.' }
-    });
-  }
+  // Use Gemini API Key from env, body, or authorization header
+  const geminiApiKey = process.env.GEMINI_API_KEY || req.body?.token || req.headers?.authorization?.replace('Bearer ', '') || '';
 
   // Build the tone-specific prompt
   const toneGuide = {
     descriptive:    "factual, clear, and precise — describe what is literally visible",
     poetic:         "lyrical, evocative, and metaphorical — paint with words",
-    social:         "catchy, fun, emoji-friendly, and great for Instagram or Twitter",
-    professional:   "formal, polished, and suitable for business or editorial use",
-    storytelling:   "narrative style — as if opening a short story or scene",
+    social:         "catchy, fun, emoji-friendly, and great for Instagram, TikTok or Twitter",
+    professional:   "formal, polished, and suitable for business, portfolio or editorial use",
+    storytelling:   "narrative style — as if opening an immersive short story or scene",
     minimal:        "ultra-concise, 5–10 words max per caption, sharp and impactful",
   };
 
-  const prompt = `You are an expert AI image caption generator. Analyze the image carefully and generate exactly 5 diverse, high-quality captions.
+  const prompt = `You are an expert AI image caption generator. Analyze the uploaded image carefully and generate exactly 5 diverse, high-quality captions.
 
 Tone style: ${toneGuide[tone || 'descriptive']}
 
 Also extract:
-- Scene type (e.g., urban, nature, portrait, interior, abstract)
-- Mood/emotion (e.g., serene, energetic, nostalgic, mysterious)
-- 3–5 key objects/subjects visible
+- Scene description (concise description of the environment)
+- Mood/emotion (e.g., serene, energetic, nostalgic, mysterious, cozy)
+- 3–6 key visible objects or subjects
 
-Respond ONLY in this exact JSON structure (do not wrap in markdown block, do not include any other text):
+Respond ONLY with valid JSON matching this exact structure (do not wrap in markdown or backticks):
 {
   "captions": [
     "Caption one here",
@@ -48,59 +42,76 @@ Respond ONLY in this exact JSON structure (do not wrap in markdown block, do not
     "Caption five here"
   ],
   "scene": "scene description",
-  "mood": "mood/emotion",
+  "mood": "mood description",
   "objects": ["object1", "object2", "object3"]
 }`;
 
   try {
-    // Call Qwen-VL-8B model on Hugging Face Serverless Inference Providers API
-    const response = await fetch("https://router.huggingface.co/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${hfToken}`
-      },
-      body: JSON.stringify({
-        model: "Qwen/Qwen3-VL-8B-Instruct",
-        messages: [
-          {
-            role: "user",
-            content: [
-              { type: "text", text: prompt },
+    const models = ["gemini-1.5-flash", "gemini-2.0-flash", "gemini-flash-latest"];
+    let lastError = null;
+    let result = null;
+
+    for (const model of models) {
+      try {
+        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`;
+
+        const response = await fetch(geminiUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            contents: [
               {
-                type: "image_url",
-                image_url: {
-                  url: `data:${image.type};base64,${image.base64}`
-                }
+                parts: [
+                  { text: prompt },
+                  {
+                    inline_data: {
+                      mime_type: image.type,
+                      data: image.base64
+                    }
+                  }
+                ]
               }
-            ]
-          }
-        ],
-        max_tokens: 600,
-        response_format: { type: "json_object" }
-      })
-    });
+            ],
+            generationConfig: {
+              response_mime_type: "application/json"
+            }
+          })
+        });
 
-    if (!response.ok) {
-      const err = await response.json().catch(() => ({}));
-      return res.status(response.status).json({
-        error: { message: err?.error?.message || err?.error || `Hugging Face API responded with status ${response.status}` }
-      });
+        if (!response.ok) {
+          const err = await response.json().catch(() => ({}));
+          const msg = err?.error?.message || `Gemini API (${model}) responded with status ${response.status}`;
+          lastError = new Error(msg);
+          // If high demand or overloaded, try next model
+          continue;
+        }
+
+        const data = await response.json();
+        const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+
+        if (!rawText) {
+          throw new Error(`No caption generated from Gemini (${model}).`);
+        }
+
+        const clean = rawText.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+        result = JSON.parse(clean);
+        break;
+      } catch (e) {
+        lastError = e;
+      }
     }
 
-    const chatResult = await response.json();
-    const content = chatResult.choices?.[0]?.message?.content || '';
-    
-    if (!content) {
-      throw new Error("No caption generated from Qwen3-VL model.");
+    if (!result) {
+      throw lastError || new Error("Failed to generate captions. Please check your API key or try again.");
     }
 
-    const result = JSON.parse(content);
     return res.status(200).json(result);
   } catch (err) {
-    console.error('Hugging Face serverless caption generation error:', err);
+    console.error('Caption generation error:', err);
     return res.status(500).json({
-      error: { message: err.message || 'An unexpected error occurred during Hugging Face caption generation.' }
+      error: { message: err.message || 'An unexpected error occurred during caption generation.' }
     });
   }
 }

@@ -236,9 +236,45 @@ const STYLES = `
   .error-icon { font-size: 20px; flex-shrink: 0; margin-top: 1px; }
   .error-text { font-size: 14px; line-height: 1.6; color: #ff8fa3; }
 
-  /* ---- FOOTER ---- */
-  .footer { text-align: center; padding: 32px 24px; font-size: 12px; color: var(--muted); font-family: 'Space Mono', monospace; }
-  .footer span { color: var(--accent); }
+  /* ---- TOP BAR & MODAL ---- */
+  .top-bar { display: flex; justify-content: flex-end; gap: 10px; max-width: 960px; margin: 0 auto; padding: 20px 24px 0; }
+  .nav-btn {
+    font-family: 'Space Mono', monospace; font-size: 11px; letter-spacing: 1px;
+    background: var(--surface); border: 1px solid var(--border); color: var(--text);
+    padding: 8px 14px; border-radius: 8px; cursor: pointer; transition: all 0.2s;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .nav-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .nav-btn.active { border-color: var(--accent); background: rgba(0,229,195,0.1); color: var(--accent); }
+
+  .modal-overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.75); z-index: 1000;
+    display: flex; align-items: center; justify-content: center; padding: 20px;
+    backdrop-filter: blur(6px); animation: fadeIn 0.2s ease;
+  }
+  .modal-card {
+    background: var(--surface); border: 1.5px solid var(--border); border-radius: 18px;
+    max-width: 480px; width: 100%; padding: 28px; box-shadow: 0 20px 60px rgba(0,0,0,0.6);
+    animation: fadeSlideUp 0.3s ease;
+  }
+  .modal-title { font-family: 'Bebas Neue', sans-serif; font-size: 26px; letter-spacing: 1.5px; color: var(--text); }
+  .modal-desc { font-size: 13px; color: var(--muted); margin: 8px 0 18px; line-height: 1.5; }
+  .token-input {
+    width: 100%; background: var(--surface2); border: 1.5px solid var(--border);
+    border-radius: 10px; padding: 12px 14px; font-family: 'Space Mono', monospace; font-size: 13px;
+    color: var(--text); outline: none; transition: border-color 0.2s;
+  }
+  .token-input:focus { border-color: var(--accent); }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+  .save-btn {
+    background: var(--accent); color: #0a0a0f; border: none; font-weight: 700;
+    padding: 10px 20px; border-radius: 8px; cursor: pointer; font-size: 13px;
+  }
+  .cancel-btn {
+    background: transparent; border: 1px solid var(--border); color: var(--muted);
+    padding: 10px 18px; border-radius: 8px; cursor: pointer; font-size: 13px;
+  }
+  .cancel-btn:hover { color: var(--text); border-color: var(--muted); }
 
   @media (max-width: 600px) {
     .controls { grid-template-columns: 1fr; }
@@ -316,6 +352,9 @@ export default function App() {
   const [error, setError]         = useState(null);
   const [copied, setCopied]       = useState(null);
   const [drag, setDrag]           = useState(false);
+  const [token, setToken]         = useState(() => localStorage.getItem("gemini_token") || import.meta.env.VITE_GEMINI_API_KEY || "");
+  const [showSettings, setShowSettings] = useState(false);
+  const [tempToken, setTempToken] = useState(() => localStorage.getItem("gemini_token") || import.meta.env.VITE_GEMINI_API_KEY || "");
   const inputRef = useRef();
 
   const handleFile = useCallback((file) => {
@@ -341,42 +380,68 @@ export default function App() {
   const onDragOver = (e) => { e.preventDefault(); setDrag(true); };
   const onDragLeave = () => setDrag(false);
 
+  const saveToken = () => {
+    const clean = tempToken.trim();
+    setToken(clean);
+    localStorage.setItem("gemini_token", clean);
+    setShowSettings(false);
+  };
+
+  const loadSample = () => {
+    setError(null);
+    setLoading(true);
+    setLoadStep(0);
+    const interval = setInterval(() => setLoadStep(s => Math.min(s + 1, LOADING_STEPS.length - 1)), 500);
+    setTimeout(() => {
+      clearInterval(interval);
+      setLoading(false);
+      setResult({
+        captions: [
+          "A fluffy grey tabby kitten rests comfortably on a plush blue velvet pillow by a sunlit window.",
+          "Small paws and big eyes: an adorable kitten claiming the softest cushion in the house.",
+          "Warm afternoon sunlight bathes a cozy indoor scene as a tiny kitten relaxes on a windowsill.",
+          "Perched on a fringed blue velvet cushion, a sweet kitten gazes softly into the camera.",
+          "Pure cozy comfort captured in a sun-drenched room with houseplants and a tranquil kitten."
+        ],
+        scene: "Sunlit indoor windowsill in a cozy living room",
+        mood: "Cozy, serene, and adorable",
+        objects: ["kitten", "blue velvet pillow", "wooden windowsill", "potted plants", "lace curtains", "bookshelf"]
+      });
+    }, 2000);
+  };
+
   const generate = async () => {
     if (!image) return;
     setLoading(true); setError(null); setResult(null); setLoadStep(0);
 
     // animate loading steps
-    const interval = setInterval(() => setLoadStep(s => Math.min(s + 1, LOADING_STEPS.length - 1)), 700);
+    const interval = setInterval(() => setLoadStep(s => Math.min(s + 1, LOADING_STEPS.length - 1)), 600);
 
     try {
-      const response = await fetch("https://api.anthropic.com/v1/messages", {
+      const response = await fetch("/api/generate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          model: "claude-sonnet-4-20250514",
-          max_tokens: 1000,
-          messages: [{
-            role: "user",
-            content: [
-              { type: "image", source: { type: "base64", media_type: image.type, data: image.base64 } },
-              { type: "text", text: buildPrompt(tone) }
-            ]
-          }]
-        })
+          image: {
+            base64: image.base64,
+            type: image.type,
+          },
+          tone: tone,
+          token: token || undefined,
+        }),
       });
 
       if (!response.ok) {
         const err = await response.json().catch(() => ({}));
-        throw new Error(err?.error?.message || `API error ${response.status}`);
+        const msg = err?.error?.message || `API error (${response.status})`;
+        throw new Error(msg);
       }
 
       const data = await response.json();
-      const raw = data.content.map(b => b.text || "").join("\n").trim();
-      const clean = raw.replace(/```json|```/g, "").trim();
-      const parsed = JSON.parse(clean);
-
-      if (!parsed.captions?.length) throw new Error("No captions returned. Please try again.");
-      setResult(parsed);
+      if (!data.captions?.length) {
+        throw new Error("No captions returned. Please check your API key and try again.");
+      }
+      setResult(data);
     } catch (e) {
       setError(e.message || "Something went wrong. Please try again.");
     } finally {
@@ -411,8 +476,53 @@ export default function App() {
       <style>{STYLES}</style>
       <div className="grain" />
 
+      {/* Top Bar */}
+      <div className="top-bar">
+        <button className="nav-btn" onClick={loadSample} disabled={loading} title="Preview instant sample captions">
+          ✨ Try Sample Demo
+        </button>
+        <button
+          className={`nav-btn${token ? " active" : ""}`}
+          onClick={() => { setTempToken(token); setShowSettings(true); }}
+          title="Configure Gemini API Key"
+        >
+          ⚙️ {token ? "API Key Connected" : "Set API Key"}
+        </button>
+      </div>
+
+      {/* Token Modal */}
+      {showSettings && (
+        <div className="modal-overlay" onClick={() => setShowSettings(false)}>
+          <div className="modal-card" onClick={e => e.stopPropagation()}>
+            <div className="modal-title">Gemini API Key</div>
+            <div className="modal-desc">
+              Your Google Gemini Vision AI Key is configured. You can get free keys anytime at{" "}
+              <a
+                href="https://aistudio.google.com/app/apikey"
+                target="_blank"
+                rel="noreferrer"
+                style={{ color: "var(--accent)", textDecoration: "underline" }}
+              >
+                aistudio.google.com/app/apikey
+              </a>.
+            </div>
+            <input
+              type="password"
+              placeholder="AQ.Ab8RN6... or AIzaSy..."
+              className="token-input"
+              value={tempToken}
+              onChange={e => setTempToken(e.target.value)}
+            />
+            <div className="modal-actions">
+              <button className="cancel-btn" onClick={() => setShowSettings(false)}>Cancel</button>
+              <button className="save-btn" onClick={saveToken}>Save Key</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <header className="header">
-        <div className="badge"><span className="badge-dot" />Powered by Claude Vision AI</div>
+        <div className="badge"><span className="badge-dot" />Powered by Gemini 2.5 Flash Vision AI</div>
         <h1>AI CAPTION<br/>GENERATOR</h1>
         <p className="subtitle">Upload any image — get 5 smart, human-like captions instantly</p>
       </header>
@@ -485,7 +595,18 @@ export default function App() {
         {error && !loading && (
           <div className="error-card">
             <span className="error-icon">⚠️</span>
-            <div className="error-text">{error}</div>
+            <div style={{flex: 1}}>
+              <div className="error-text">{error}</div>
+              {error.includes("token") && (
+                <button
+                  className="nav-btn"
+                  style={{marginTop: 10, borderColor: 'rgba(255,77,109,0.5)', color: '#ff8fa3'}}
+                  onClick={() => setShowSettings(true)}
+                >
+                  ⚙️ Open Token Settings
+                </button>
+              )}
+            </div>
           </div>
         )}
 
