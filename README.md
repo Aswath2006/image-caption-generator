@@ -23,3 +23,4 @@ An elegant, modern AI Image Caption Generator built with React, Vite, and powere
    ```bash
    npm run dev
    ```
+# image-caption-generator
